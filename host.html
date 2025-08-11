@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ja"><head>
+<meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>司会｜Sudoku Battle（Auto Room）</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<link rel="stylesheet" href="./style.css">
+</head><body>
+<header><h1>🧑‍🏫 Sudoku Battle｜司会</h1>
+  <div><span id="roomBadge" class="badge">準備中…</span> <span class="badge">参加者 <span id="pcount">0</span></span> <span class="badge timer" id="timer">00:00</span></div>
+</header>
+<main>
+<section class="card">
+  <h2>1) 参加用QR（ページを開くと自動で作成）</h2>
+  <div class="row" id="qrWrap" style="margin-top:8px">
+    <div id="qr" style="width:220px;height:220px;background:#fff;border-radius:8px;padding:8px"></div>
+    <div>
+      <div class="muted">このURLを配布：</div>
+      <div id="joinUrl" class="muted" style="word-break:break-all"></div>
+      <p class="muted" style="margin-top:8px">※ 参加者はQR読み込みorURLタップだけ。ID入力は不要です。</p>
+    </div>
+  </div>
+</section>
+<section class="card">
+  <h2>2) パズル選択 & 開始</h2>
+  <div class="grid3">
+    <select id="puzzleSel"></select>
+    <button id="startBtn">スタート（配布）</button>
+    <button id="resetBtn">リセット</button>
+  </div>
+</section>
+<section class="card">
+  <h2>3) 進行・ランキング</h2>
+  <div id="status" class="muted">未開始</div>
+  <ol id="leader"></ol>
+</section>
+</main>
+<script src="./config.js"></script>
+<script src="./common.js"></script>
+<script>
+(()=>{
+  let supabaseClient=null, channel=null, roomId="", startAt=0, timerI=null;
+  const $=s=>document.querySelector(s);
+  const joinBase = location.origin + location.pathname.replace(/[^/]+$/, "") + "play.html";
+  function initSupabase(){ if(!window.SUPABASE_URL||!window.SUPABASE_ANON_KEY){alert("config.js を設定してください"); throw new Error("Missing Supabase config"); } supabaseClient = window.supabase.createClient(window.SUPABASE_URL, window.SUPABASE_ANON_KEY); }
+  function randomRoom(){ return Math.floor(100000 + Math.random()*900000).toString(); }
+  function fmt(ms){ const s=Math.floor(ms/1000); const m=String(Math.floor(s/60)).padStart(2,"0"); const ss=String(s%60).padStart(2,"0"); return m+":"+ss; }
+  function startTimer(){ startAt = Date.now(); timerI&&clearInterval(timerI); timerI=setInterval(()=>$("#timer").textContent=fmt(Date.now()-startAt),500); }
+  function updatePresence(){ const st = channel.presenceState(); let n=0; Object.values(st).forEach(arr=>{ n += arr.filter(x=>x?.payload?.role==="player").length; }); $("#pcount").textContent = n; }
+
+  const sel = $("#puzzleSel");
+  window.SUDOKU_PUZZLES.forEach(p=>{ const opt=document.createElement("option"); opt.value=p.id; opt.textContent=p.id; sel.appendChild(opt); });
+
+  // Auto create room on load
+  window.addEventListener("load", async ()=>{
+    initSupabase();
+    roomId = randomRoom();
+    channel = supabaseClient.channel("room:"+roomId,{config:{broadcast:{ack:true},presence:{key:"host-"+Math.random().toString(36).slice(2,8)}}});
+    channel.on("presence",{event:"sync"},()=>updatePresence());
+    channel.on("broadcast",{event:"progress"},({payload})=>{ renderLeader(payload); });
+    channel.on("broadcast",{event:"finish"},({payload})=>{ renderFinish(payload); });
+    await channel.subscribe((status)=>{ if(status==="SUBSCRIBED"){ channel.track({role:"host",t:Date.now()}); } });
+    $("#roomBadge").textContent="ROOM "+roomId; $("#roomBadge").style.color="#bbf7d0";
+    const url = joinBase + "?room=" + encodeURIComponent(roomId);
+    new QRCode(document.getElementById("qr"), {text:url, width:204, height:204});
+    $("#joinUrl").textContent = url;
+  });
+
+  $("#startBtn").addEventListener("click", async()=>{
+    if(!channel) return alert("接続準備中…数秒後に再試行してください");
+    const pid = $("#puzzleSel").value || window.SUDOKU_PUZZLES[0].id;
+    const p = window.SUDOKU_PUZZLES.find(x=>x.id===pid);
+    startTimer(); $("#status").textContent="対戦中…"; $("#leader").innerHTML="";
+    await channel.send({type:"broadcast",event:"start",payload:{pid,grid:p.grid,sol:p.sol,t:Date.now()}});
+  });
+  $("#resetBtn").addEventListener("click", async()=>{
+    if(!channel) return; $("#status").textContent="未開始"; $("#leader").innerHTML=""; $("#timer").textContent="00:00"; timerI&&clearInterval(timerI);
+    await channel.send({type:"broadcast",event:"reset",payload:{t:Date.now()}});
+  });
+
+  const boardBest = new Map(); // userId -> {name, filled, tFinish}
+  function fmtDur(t){ return fmt(t-startAt); }
+  function renderLeader({filled,name,userId,t}){
+    const rec = boardBest.get(userId) || {name, filled:0, tFinish:null};
+    if (filled > rec.filled) boardBest.set(userId, {name, filled, tFinish:rec.tFinish});
+    const items=[...boardBest.values()].sort((a,b)=> (b.tFinish?1:0)-(a.tFinish?1:0) || b.filled - a.filled);
+    const ol=$("#leader"); ol.innerHTML="";
+    items.forEach((it)=>{
+      const li=document.createElement("li");
+      li.innerHTML = `<strong>${it.name||"Player"}</strong> — 進捗 ${it.filled}/81 ${it.tFinish?`<span class="ok">（FINISH ${fmtDur(it.tFinish)}）</span>`:""}`;
+      ol.appendChild(li);
+    });
+  }
+  function renderFinish({userId,name,tFinish}){
+    const rec = boardBest.get(userId) || {name, filled:81, tFinish};
+    rec.filled=81; rec.tFinish=tFinish; boardBest.set(userId,rec);
+    $("#status").innerHTML = `<span class="ok">🎉 勝者：${name}</span>`;
+    renderLeader({filled:rec.filled,name, userId, t:tFinish});
+  }
+})();
+</script>
+</body></html>
