@@ -1,3 +1,0 @@
-// Supabase の設定（Project Settings → API）
-window.SUPABASE_URL = "https://YOUR-PROJECT-REF.supabase.co";
-window.SUPABASE_ANON_KEY = "YOUR-ANON-KEY";
